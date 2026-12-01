@@ -1,8 +1,13 @@
 # Sapar — travel assistant agent (student project, level C)
 
-Sapar answers travel questions with an LLM. From Week 13 it will choose and call real tools: weather forecast, currency conversion and country facts. Full plan: [reports/proposal.md](reports/proposal.md).
+Sapar answers travel questions with an LLM that chooses and calls real tools: weather forecast, currency conversion and country facts. Full plan: [reports/proposal.md](reports/proposal.md).
 
-**Status (Week 12):** provider adapter + CLI with real LLM requests; three tools working against real APIs with argument validation. Tools are not yet connected to the LLM (Week 13).
+**Status (Week 14):** working tool-using agent. The LLM decides which tools to call (zero, one or several, chained across rounds); arguments are validated before execution; tool errors are returned to the model; execution is bounded (max rounds, max tool calls); every tool call is logged to `logs/tool-calls.jsonl`.
+
+```text
+User request → LLM (+ tool schemas) → tool calls → validate → execute → results as role:"tool" → LLM → answer
+                         ↑___________________ repeat until a text answer or a limit __________________|
+```
 
 ### Setup
 
@@ -11,7 +16,9 @@ Requires Node.js 22+. No npm dependencies.
 ```bash
 cp .env.example .env      # then put your key in LLM_API_KEY (free key: https://console.groq.com/keys)
 npm test                  # unit tests (mocked, no key needed)
-npm start -- "What should I pack for Astana in January?"
+npm start -- "What should I pack for Astana in January?"          # no tools needed
+npm start -- --trace "How much is 200 USD in Georgian money and what's the weather in Tbilisi?"
+                          # --trace prints every tool call to stderr
 
 # run a single tool against the real API (no LLM, no key needed)
 npm run tool -- get_weather_forecast city=Almaty days=3
@@ -27,8 +34,10 @@ Any OpenAI-compatible endpoint works (Groq, Gemini, OpenRouter, OpenAI, local Ol
 |---|---|
 | `src/config.mjs` | reads env vars / `.env`, applies defaults |
 | `src/model-client.mjs` | Chat Completions adapter: `complete(messages, tools) → {text, toolCalls}`, timeouts, retries with backoff on 429/5xx/network errors, clear errors without leaking the API key |
-| `src/prompts.mjs` | system prompt, input validation |
-| `src/cli.mjs` | command-line entry point |
+| `src/prompts.mjs` | system prompt (tools, today's date, grounding rules), input validation |
+| `src/agent.mjs` | `runAgent()`: the tool-calling loop, limits (`maxRounds` 5, `maxToolCalls` 8), forced final answer with `tool_choice: none`, repeated-call cache |
+| `src/logger.mjs` | JSON-lines tool-call log; a write failure never breaks the agent |
+| `src/cli.mjs` | command-line entry point, `--trace` |
 | `src/validate.mjs` | `validateArgs(schema, args)`: checks model-proposed tool arguments against the same JSON schema the model sees |
 | `src/tools/weather.mjs` | `get_weather_forecast` — Open-Meteo geocoding + daily forecast |
 | `src/tools/currency.mjs` | `convert_currency` — open.er-api.com daily rates, conversion done in code |
@@ -38,10 +47,11 @@ Any OpenAI-compatible endpoint works (Groq, Gemini, OpenRouter, OpenAI, local Ol
 | `src/try-tool.mjs` | `npm run tool` — run one tool by hand |
 | `tests/model-client.test.mjs` | adapter / config / prompt tests with mocked `fetch` |
 | `tests/tools.test.mjs` | validator, tools and `runTool()` tests with mocked `fetch` |
+| `tests/agent.test.mjs` | agent-loop tests with a scripted fake LLM: tool selection, no-tool requests, errors, limits, logging |
 
 ### AI assistance
 
-Claude (Anthropic) was used to help draft the proposal and the initial adapter code. I reviewed, ran and tested the code and can explain it.
+Claude (Anthropic) was used as a coding assistant for the proposal, the adapter, the tools and the agent loop. I reviewed, ran and tested the code against the real APIs and model, and can explain it.
 
 ---
 
