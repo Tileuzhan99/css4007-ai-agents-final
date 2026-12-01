@@ -28,11 +28,13 @@ async function main() {
         fileLog.log(entry);
         if (trace) {
           const status = entry.ok ? 'ok' : `${entry.error.kind}: ${entry.error.message}`;
-          console.error(`[tool] round ${entry.round} ${entry.tool}(${JSON.stringify(entry.args)}) -> ${status} (${entry.ms} ms)`);
+          const how = entry.source === 'executed' ? `${entry.ms} ms` : entry.source;
+          console.error(`[tool] round ${entry.round} ${entry.tool}(${JSON.stringify(entry.args)}) -> ${status} (${how})`);
         }
       },
     };
     const result = await runAgent(question, { complete: client.complete, registry: createRegistry(), logger });
+    if (result.stopReason === 'llm_error') throw new LLMError(result.error);
     if (!result.answer) throw new LLMError('Model returned an empty answer');
     console.log(result.answer);
     if (trace) console.error(`[agent] stop=${result.stopReason} rounds=${result.rounds} toolCalls=${result.toolCalls.length}`);
