@@ -13,3 +13,6 @@ Thumbs.db
 .private/
 *.pem
 *.key
+
+# agent tool-call logs (local evidence, not committed)
+logs/
