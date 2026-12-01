@@ -96,12 +96,12 @@ export function createClient(config = loadConfig(), { fetchImpl = globalThis.fet
     return parseCompletion(body);
   }
 
-  async function complete(messages, tools = [], { temperature = 0.2 } = {}) {
+  async function complete(messages, tools = [], { temperature = 0.2, toolChoice = 'auto' } = {}) {
     if (!Array.isArray(messages) || messages.length === 0) throw new LLMError('messages must be a non-empty array');
     const payload = { model: config.model, messages, temperature };
     if (tools.length) {
       payload.tools = toWireTools(tools);
-      payload.tool_choice = 'auto';
+      payload.tool_choice = toolChoice; // 'auto' = model decides; 'none' = force a text answer
     }
     let lastErr;
     for (let attempt = 0; attempt <= config.maxRetries; attempt++) {
@@ -121,7 +121,7 @@ export function createClient(config = loadConfig(), { fetchImpl = globalThis.fet
 
 let defaultClient;
 /** Convenience wrapper matching the starter signature complete(messages, tools). */
-export async function complete(messages, tools = []) {
+export async function complete(messages, tools = [], options) {
   defaultClient ??= createClient();
-  return defaultClient.complete(messages, tools);
+  return defaultClient.complete(messages, tools, options);
 }
