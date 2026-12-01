@@ -158,3 +158,97 @@ test('system prompt contains today\'s date and the grounding rules', () => {
   mem.log({ a: 1 });
   assert.deepEqual(mem.entries, [{ a: 1 }]);
 });
+
+// ---------------------------------------------------------------- Week 14: bounded execution and failures
+
+test('a failed tool is reported to the model as an error, and the agent continues to an answer', async () => {
+  const fetchImpl = async () => new Response(JSON.stringify({ generationtime_ms: 0.1 })); // geocoder finds nothing
+  const complete = scriptedLLM([
+    { toolCalls: [call('w', 'get_weather_forecast', { city: 'Xyzqwerty' })] },
+    { text: 'I could not find a city called Xyzqwerty.' },
+  ]);
+  const r = await runAgent('Weather in Xyzqwerty?', { complete, registry: createRegistry([weatherTool]), toolDeps: { fetchImpl }, today: TODAY });
+  assert.equal(r.stopReason, 'answered');
+  assert.equal(r.toolCalls[0].ok, false);
+  assert.deepEqual(JSON.parse(complete.calls[1].messages.at(-1).content), { error: { kind: 'not_found', message: 'city not found: "Xyzqwerty"' } });
+});
+
+test('invalid arguments and unknown tools from the model are never executed', async () => {
+  const { registry, executed } = fakeTools();
+  const complete = scriptedLLM([
+    {
+      toolCalls: [
+        call('a', 'get_weather_forecast', { city: 'Almaty', days: 30 }),
+        call('b', 'convert_currency', { __invalid_json: '{amount: 5' }),
+        call('c', 'delete_files', { path: '/' }),
+      ],
+    },
+    { text: 'Sorry.' },
+  ]);
+  const r = await runAgent('x', { complete, registry, today: TODAY });
+  assert.equal(executed.length, 0);
+  assert.deepEqual(r.toolCalls.map((c) => c.error.kind), ['invalid_arguments', 'invalid_arguments', 'unknown_tool']);
+  assert.equal(complete.calls[1].messages.filter((m) => m.role === 'tool').length, 3, 'each call still gets an answer');
+});
+
+test('round limit: a model that keeps calling tools is stopped and must answer without tools', async () => {
+  const { registry, executed } = fakeTools();
+  const looping = Array.from({ length: 3 }, (_, i) => ({ toolCalls: [call(`c${i}`, 'get_weather_forecast', { city: `City${i}` })] }));
+  const complete = scriptedLLM([...looping, { text: 'Here is what I found so far.' }]);
+  const r = await runAgent('x', { complete, registry, maxRounds: 3, today: TODAY });
+  assert.equal(r.stopReason, 'round_limit');
+  assert.equal(r.answer, 'Here is what I found so far.');
+  assert.equal(executed.length, 3);
+  assert.equal(complete.calls.length, 4);
+  const last = complete.calls[3];
+  assert.equal(last.options.toolChoice, 'none');
+  assert.match(last.messages.at(-1).content, /Tool limit reached/);
+});
+
+test('tool-call limit: calls over the budget are not executed', async () => {
+  const { registry, executed } = fakeTools();
+  const many = ['A', 'B', 'C', 'D'].map((c, i) => call(`c${i}`, 'get_weather_forecast', { city: c }));
+  const complete = scriptedLLM([{ toolCalls: many }, { text: 'Partial answer.' }]);
+  const r = await runAgent('x', { complete, registry, maxToolCalls: 2, today: TODAY });
+  assert.equal(r.stopReason, 'tool_limit');
+  assert.deepEqual(executed.map((e) => e.args.city), ['A', 'B']);
+  assert.deepEqual(r.toolCalls.map((c) => c.source), ['executed', 'executed', 'skipped', 'skipped']);
+  assert.equal(r.toolCalls[2].error.kind, 'limit_reached');
+  assert.equal(r.answer, 'Partial answer.');
+});
+
+test('an identical repeated call is served from this run\'s results, not executed again', async () => {
+  const { registry, executed } = fakeTools();
+  const complete = scriptedLLM([
+    { toolCalls: [call('a', 'convert_currency', { amount: 5, from: 'USD', to: 'EUR' })] },
+    { toolCalls: [call('b', 'convert_currency', { to: 'EUR', from: 'USD', amount: 5 })] },
+    { text: 'ok' },
+  ]);
+  const r = await runAgent('x', { complete, registry, today: TODAY });
+  assert.equal(executed.length, 1);
+  assert.deepEqual(r.toolCalls.map((c) => c.source), ['executed', 'cached']);
+});
+
+test('LLM failure in the middle of a run is reported, with the tool calls made so far', async () => {
+  const { LLMError } = await import('../src/model-client.mjs');
+  const { registry } = fakeTools();
+  const complete = scriptedLLM([{ toolCalls: [call('a', 'get_weather_forecast', { city: 'Almaty' })] }, new LLMError('LLM API error 503')]);
+  const r = await runAgent('x', { complete, registry, today: TODAY });
+  assert.equal(r.stopReason, 'llm_error');
+  assert.equal(r.error, 'LLM API error 503');
+  assert.equal(r.answer, '');
+  assert.equal(r.toolCalls.length, 1);
+});
+
+test('empty model answer and a failing final request fall back safely', async () => {
+  const { LLMError } = await import('../src/model-client.mjs');
+  const { registry } = fakeTools();
+  const empty = await runAgent('x', { complete: scriptedLLM([{ text: '   ' }]), registry, today: TODAY });
+  assert.equal(empty.stopReason, 'empty_answer');
+
+  const complete = scriptedLLM([{ toolCalls: [call('a', 'get_weather_forecast', { city: 'A' })] }, new LLMError('timeout')]);
+  const r = await runAgent('x', { complete, registry, maxRounds: 1, today: TODAY });
+  assert.equal(r.stopReason, 'round_limit');
+  assert.match(r.answer, /could not complete/);
+  assert.equal(r.error, 'timeout');
+});
