@@ -56,9 +56,30 @@ export function parseCompletion(body) {
 }
 
 /**
- * Creates a client bound to a configuration. `fetchImpl` is injectable for tests.
+ * How long the server asks us to wait before retrying, in ms, or null if it does not say.
+ * Sources, in order: the Retry-After header (seconds or an HTTP date), then the error text
+ * used by Groq/OpenAI: "Please try again in 1.85s" / "in 2m3.5s" / "in 450ms".
  */
-export function createClient(config = loadConfig(), { fetchImpl = globalThis.fetch, retryDelayMs = 500 } = {}) {
+export function parseRetryAfter(header, bodyText = '', now = Date.now()) {
+  if (header) {
+    const h = String(header).trim();
+    if (/^\d+(\.\d+)?$/.test(h)) return Math.ceil(Number(h) * 1000);
+    const date = Date.parse(h);
+    if (!Number.isNaN(date)) return Math.max(0, date - now);
+  }
+  const m = /try again in\s+(?:(\d+)h)?(?:(\d+)m(?!s))?(?:([\d.]+)s)?(?:([\d.]+)ms)?/i.exec(bodyText);
+  if (m && (m[1] || m[2] || m[3] || m[4])) {
+    const ms = (Number(m[1] ?? 0) * 3600 + Number(m[2] ?? 0) * 60 + Number(m[3] ?? 0)) * 1000 + Number(m[4] ?? 0);
+    return Math.ceil(ms);
+  }
+  return null;
+}
+
+/**
+ * Creates a client bound to a configuration. `fetchImpl` and `sleepImpl` are injectable for tests.
+ */
+export function createClient(config = loadConfig(), { fetchImpl = globalThis.fetch, retryDelayMs = 500, sleepImpl = sleep } = {}) {
+  const maxRetryWaitMs = config.maxRetryWaitMs ?? 20000;
   if (!config.model) throw new LLMError('LLM_MODEL is not set');
   if (!config.baseUrl) throw new LLMError('LLM_BASE_URL is not set');
 
@@ -82,10 +103,13 @@ export function createClient(config = loadConfig(), { fetchImpl = globalThis.fet
     }
     if (!res.ok) {
       // Never include request headers (API key) in errors; only a short slice of the body.
-      const detail = (await res.text().catch(() => '')).slice(0, 300);
+      const fullText = await res.text().catch(() => '');
+      const detail = fullText.slice(0, 300);
       const retryable = res.status === 429 || res.status >= 500;
       const hint = res.status === 401 || res.status === 403 ? ' (check LLM_API_KEY)' : '';
-      throw new LLMError(`LLM API error ${res.status}${hint}: ${detail}`, { status: res.status, retryable });
+      const err = new LLMError(`LLM API error ${res.status}${hint}: ${detail}`, { status: res.status, retryable });
+      err.retryAfterMs = retryable ? parseRetryAfter(res.headers?.get?.('retry-after'), fullText) : null;
+      throw err;
     }
     let body;
     try {
@@ -110,7 +134,14 @@ export function createClient(config = loadConfig(), { fetchImpl = globalThis.fet
       } catch (err) {
         lastErr = err;
         if (!(err instanceof LLMError) || !err.retryable || attempt === config.maxRetries) break;
-        await sleep(retryDelayMs * 2 ** attempt); // exponential backoff
+        // Exponential backoff, but never shorter than what the server asked for (Retry-After).
+        const wait = Math.max(retryDelayMs * 2 ** attempt, err.retryAfterMs ?? 0);
+        if (wait > maxRetryWaitMs) {
+          // e.g. a daily quota: waiting minutes inside one question is worse than a clear error now.
+          err.message += ` (server asks to wait ${Math.round(wait / 1000)} s; not retrying)`;
+          break;
+        }
+        await sleepImpl(wait);
       }
     }
     throw lastErr;

@@ -116,3 +116,39 @@ test('config: env overrides .env values, defaults fill the rest', () => {
   assert.equal(cfg.model, 'openai/gpt-oss-120b');
   assert.equal(cfg.maxRetries, 2);
 });
+
+// ---------------------------------------------------------------- Week 15: Retry-After
+
+test('parseRetryAfter reads the header (seconds or date) and Groq/OpenAI "try again in" text', async () => {
+  const { parseRetryAfter } = await import('../src/model-client.mjs');
+  assert.equal(parseRetryAfter('2'), 2000);
+  assert.equal(parseRetryAfter('0.5'), 500);
+  assert.equal(parseRetryAfter('Wed, 09 Dec 2026 10:00:05 GMT', '', Date.parse('Wed, 09 Dec 2026 10:00:00 GMT')), 5000);
+  assert.equal(parseRetryAfter(null, 'Rate limit reached ... Please try again in 1.8525s. Need more tokens?'), 1853);
+  assert.equal(parseRetryAfter(null, 'Please try again in 2m3.5s.'), 123500);
+  assert.equal(parseRetryAfter(null, 'Please try again in 450ms.'), 450);
+  assert.equal(parseRetryAfter(null, 'Please try again in 1h2m.'), 3720000);
+  assert.equal(parseRetryAfter(null, 'some other error'), null);
+});
+
+test('429: waits at least as long as the server asks before retrying', async () => {
+  const waits = [];
+  const limited = () =>
+    new Response(JSON.stringify({ error: { message: 'Rate limit reached. Please try again in 1.8525s.' } }), { status: 429 });
+  const fetchImpl = mockFetch([limited, jsonResponse({ choices: [{ message: { content: 'ok' } }] })]);
+  const client = createClient(CONFIG, { fetchImpl, retryDelayMs: 500, sleepImpl: async (ms) => waits.push(ms) });
+  const r = await client.complete(buildMessages('hi'));
+  assert.equal(r.text, 'ok');
+  assert.deepEqual(waits, [1853], 'server wait (1853 ms) wins over backoff (500 ms)');
+});
+
+test('429 with a very long wait (quota) fails fast with a clear message instead of hanging', async () => {
+  const waits = [];
+  const fetchImpl = mockFetch([
+    new Response('{"error":"limit"}', { status: 429, headers: { 'Retry-After': '600' } }),
+  ]);
+  const client = createClient({ ...CONFIG, maxRetryWaitMs: 20000 }, { fetchImpl, sleepImpl: async (ms) => waits.push(ms) });
+  await assert.rejects(client.complete(buildMessages('hi')), /429.*server asks to wait 600 s; not retrying/);
+  assert.equal(fetchImpl.calls.length, 1);
+  assert.deepEqual(waits, []);
+});
