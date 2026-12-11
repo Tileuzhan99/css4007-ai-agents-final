@@ -37,7 +37,17 @@ async function main() {
     if (result.stopReason === 'llm_error') throw new LLMError(result.error);
     if (!result.answer) throw new LLMError('Model returned an empty answer');
     console.log(result.answer);
-    if (trace) console.error(`[agent] stop=${result.stopReason} rounds=${result.rounds} toolCalls=${result.toolCalls.length}`);
+    if (trace) {
+      console.error(`[agent] stop=${result.stopReason} rounds=${result.rounds} toolCalls=${result.toolCalls.length}`);
+      const g = result.grounding;
+      if (g) {
+        const fixed = g.repaired ? ` (rewritten; first draft had ungrounded: ${g.initiallyUngrounded.join(', ')})` : '';
+        console.error(`[check] numbers grounded in tool results: ${g.ok ? 'yes' : `NO: ${g.ungrounded.join(', ')}`}${fixed}`);
+      }
+    }
+    if (result.grounding && !result.grounding.ok) {
+      console.error(`Warning: these numbers could not be verified against tool data: ${result.grounding.ungrounded.join(', ')}`);
+    }
   } catch (err) {
     console.error(`Error: ${err.message}`);
     process.exitCode = 1;
