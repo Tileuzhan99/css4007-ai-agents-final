@@ -47,6 +47,17 @@ test('grounding: a real answer based on tool data passes, including dates and mo
 test('grounding: invented rates, prices and temperatures are detected', () => {
   assert.deepEqual(checkGrounding('200 USD ≈ 530 GEL at 2.65', ['200 USD?', rate]).ungrounded, ['530', '2.65']);
   assert.deepEqual(checkGrounding('Expect 25 °C', ['q', { days: [{ tempMin: 4, tempMax: 7.2 }] }]).ungrounded, ['25']);
+  // seen with the real model: a skipped tool call, an invented amount and a wrong year
+  assert.deepEqual(checkGrounding('Rate of 2024-12-11: 200 USD ≈ 540 GEL', ['200 USD?', { capital: ['Tbilisi'], date: '2026-12-11' }]).ungrounded, ['2024', '540']);
+});
+
+test('grounding tolerance follows how the number was written', async () => {
+  const { tolerance } = await import('../src/guardrails.mjs');
+  assert.equal(Math.round(tolerance(7) * 100) / 100, 0.5, '"7" may be 7.2');
+  assert.equal(Math.round(tolerance(518.1) * 100) / 100, 0.05);
+  assert.equal(Math.round(tolerance(11100)), 50, '"11 100" is a rounded 11 133');
+  assert.equal(Math.round(tolerance(540) * 10) / 10, 5, 'never more than 1 %: 518 is not 540');
+  assert.equal(Math.round(tolerance(2024) * 10) / 10, 0.5, 'years are exact');
 });
 
 // ---------------------------------------------------------------- output validation in the agent
@@ -62,8 +73,29 @@ test('agent: an answer with an invented number gets one rewrite, and the fixed a
   assert.equal(r.answer, '200 USD = 518.07 GEL (rate of 2026-12-01).');
   assert.deepEqual(r.grounding, { ok: true, ungrounded: [], repaired: true, initiallyUngrounded: ['530'] });
   const repair = complete.calls[2];
-  assert.equal(repair.options.toolChoice, 'none');
+  assert.notEqual(repair.options.toolChoice, 'none', 'tools stay available during the repair');
   assert.match(repair.messages.at(-1).content, /do not appear in any tool result.*530/);
+});
+
+test('agent: an answer that skipped a tool is repaired by calling that tool (real-model scenario)', async () => {
+  let converted = 0;
+  const country = { name: 'Georgia', capital: ['Tbilisi'], currencies: [{ code: 'GEL', name: 'lari' }] };
+  const { createCountryTool } = await import('../src/tools/country.mjs');
+  const registry = createRegistry([
+    withResult(createCountryTool(), country),
+    { ...currencyTool, execute: async () => { converted++; return rate; } },
+  ]);
+  const complete = scriptedLLM([
+    { toolCalls: [call('a', 'get_country_info', { country: 'Georgia' })] },
+    { text: 'Georgia uses the lari. 200 USD ≈ 540 GEL.' }, // skipped convert_currency
+    { toolCalls: [call('b', 'convert_currency', { amount: 200, from: 'USD', to: 'GEL' })] },
+    { text: 'Georgia uses the lari (GEL). 200 USD = 518.07 GEL (rate of 2026-12-01).' },
+  ]);
+  const r = await runAgent('Georgia: currency and 200 USD in it?', { complete, registry, today: TODAY });
+  assert.equal(converted, 1);
+  assert.equal(r.stopReason, 'answered');
+  assert.match(r.answer, /518\.07/);
+  assert.deepEqual(r.grounding, { ok: true, ungrounded: [], repaired: true, initiallyUngrounded: ['540'] });
 });
 
 test('agent: if the rewrite is still ungrounded, the answer is returned with a warning flag', async () => {

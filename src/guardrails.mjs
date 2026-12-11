@@ -75,17 +75,22 @@ export function numbersInValue(value, acc = []) {
 }
 
 /**
- * True if `x` matches a known number, allowing for the model's rounding:
- * - to the precision it was written with ("7" may be 7.2, "518.1" may be 518.07),
- * - or within 0.6 % ("≈ 11 100" for 11 133.47).
- * Limitation: a small invented integer can match by coincidence; the check catches invented
- * rates and prices well, small temperatures less reliably.
+ * How far a written number may be from the true value, given how it was written:
+ * - decimals: "518.1" may be 518.07 (±0.05), "7" may be 7.2 (±0.5);
+ * - trailing zeros mean rounding: "≈ 11 100" may be 11 133 (±50), but never more than 1 %,
+ *   so "540" is NOT accepted for 518.07 and "2024" is NOT accepted for 2026.
+ * Limitation: a small invented integer can still match by coincidence; the check catches
+ * invented rates and prices well, small temperatures less reliably.
  */
-function near(x, known) {
-  const decimals = (String(x).split('.')[1] ?? '').length;
-  const precision = 0.5 * 10 ** -decimals + 1e-9;
-  return known.some((k) => Math.abs(x - k) <= Math.max(precision, Math.abs(k) * 0.006));
+export function tolerance(x) {
+  const [int, frac = ''] = String(Math.abs(x)).split('.');
+  const precision = 0.5 * 10 ** -frac.length;
+  const zeros = frac ? 0 : (/0+$/.exec(int)?.[0].length ?? 0);
+  const rounding = zeros ? Math.min(0.5 * 10 ** zeros, Math.abs(x) * 0.01) : 0;
+  return Math.max(precision, rounding) + 1e-9;
 }
+
+const near = (x, known) => known.some((k) => Math.abs(x - k) <= tolerance(x));
 
 /**
  * @param {string} answer       final text of the model

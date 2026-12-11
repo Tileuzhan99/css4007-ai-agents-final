@@ -16,8 +16,9 @@
 // Guardrails (src/guardrails.mjs):
 //   - tool results are sanitised (long strings / arrays cut) before the model sees them;
 //   - output validation: every number in the final answer must come from the question,
-//     the tool arguments or the tool results. If not, the model gets ONE chance to rewrite
-//     the answer without the invented numbers; the result is reported in `grounding`.
+//     the tool arguments or the tool results. If not, the model is told which numbers are
+//     unverified and the loop continues ONCE more: it may call the tool it skipped, then
+//     rewrite the answer. The result of the check is reported in `grounding`.
 import { buildMessages } from './prompts.mjs';
 import { checkGrounding, toolContent } from './guardrails.mjs';
 import { runTool, toolDefinitions } from './tools/index.mjs';
@@ -27,7 +28,8 @@ export const LIMIT_NOTE =
   'Tool limit reached. Do not call tools any more. Answer the user now using only the tool results above, and say clearly which parts could not be checked.';
 export const repairNote = (numbers) =>
   `Check failed: these numbers in your answer do not appear in any tool result or in the user's question: ${numbers.join(', ')}. ` +
-  'Rewrite the answer using only numbers from the tool results. If something is not known, say that it could not be checked. Do not call tools.';
+  'Every number must come from a tool result. If you need data you do not have yet (for example a currency conversion), call the tool now. ' +
+  'Then rewrite the answer. If something cannot be checked, say so instead of giving a number.';
 export const FALLBACK_ANSWER = 'Sorry, I could not complete this request. Please try again or ask a simpler question.';
 
 /** Re-creates the assistant message with tool_calls in OpenAI wire format, so the next request is valid. */
@@ -101,26 +103,20 @@ export async function runAgent(
   const sources = [question]; // everything the answer may legitimately take numbers from
   const finish = (stopReason, answer, extra = {}) => ({ answer, stopReason, rounds, toolCalls, ...extra });
 
-  /** Output validation + one repair attempt. Only for answers that were based on tool calls. */
-  async function grounded(stopReason, text, extra = {}) {
-    if (!toolCalls.length || text === FALLBACK_ANSWER) return finish(stopReason, text, extra);
-    let check = checkGrounding(text, sources);
-    if (check.ok) return finish(stopReason, text, { ...extra, grounding: { ok: true, ungrounded: [], repaired: false } });
+  // Output validation state: one repair per question.
+  let repaired = false;
+  let initiallyUngrounded = null;
+  const groundingInfo = (check) => ({
+    ok: check.ok,
+    ungrounded: check.ok ? [] : check.ungrounded,
+    repaired,
+    ...(initiallyUngrounded ? { initiallyUngrounded } : {}),
+  });
 
-    const firstUngrounded = check.ungrounded;
-    messages.push({ role: 'assistant', content: text }, { role: 'system', content: repairNote(firstUngrounded) });
-    rounds++;
-    try {
-      const reply = await complete(messages, tools, { toolChoice: 'none' });
-      const fixed = reply.text.trim();
-      if (fixed && !reply.toolCalls.length) {
-        text = fixed;
-        check = checkGrounding(text, sources);
-      }
-    } catch (err) {
-      if (!(err instanceof LLMError)) throw err;
-    }
-    return finish(stopReason, text, { ...extra, grounding: { ok: check.ok, ungrounded: check.ok ? [] : check.ungrounded, repaired: true, initiallyUngrounded: firstUngrounded } });
+  /** Final answer after a limit: checked and reported, no more repair (tools are no longer allowed). */
+  function grounded(stopReason, text, extra = {}) {
+    if (!toolCalls.length || text === FALLBACK_ANSWER) return finish(stopReason, text, extra);
+    return finish(stopReason, text, { ...extra, grounding: groundingInfo(checkGrounding(text, sources)) });
   }
 
   /** Last request after a limit: tools are still described (the history refers to them) but cannot be called. */
@@ -150,7 +146,16 @@ export async function runAgent(
 
     if (!reply.toolCalls.length) {
       const text = reply.text.trim();
-      return text ? grounded('answered', text) : finish('empty_answer', '');
+      if (!text) return finish('empty_answer', '');
+      if (!toolCalls.length) return finish('answered', text); // general advice: nothing to check against
+      const check = checkGrounding(text, sources);
+      if (check.ok || repaired) return finish('answered', text, { grounding: groundingInfo(check) });
+      // Ungrounded numbers: tell the model and let the loop continue, so it can call the
+      // tool it skipped (seen in practice: an invented "≈ 540 GEL" without convert_currency).
+      repaired = true;
+      initiallyUngrounded = check.ungrounded;
+      messages.push({ role: 'assistant', content: text }, { role: 'system', content: repairNote(check.ungrounded) });
+      continue;
     }
 
     messages.push(assistantToolMessage(reply.text, reply.toolCalls));
