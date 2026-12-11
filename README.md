@@ -2,7 +2,9 @@
 
 Sapar answers travel questions with an LLM that chooses and calls real tools: weather forecast, currency conversion and country facts. Full plan: [reports/proposal.md](reports/proposal.md).
 
-**Status (Week 14):** working tool-using agent. The LLM decides which tools to call (zero, one or several, chained across rounds); arguments are validated before execution; tool errors are returned to the model; execution is bounded (max rounds, max tool calls); every tool call is logged to `logs/tool-calls.jsonl`.
+**Status (Week 15):** working tool-using agent. The LLM decides which tools to call (zero, one or several, chained across rounds); arguments are validated before execution; tool errors are returned to the model; execution is bounded (max rounds, max tool calls, total time); every tool call is logged to `logs/tool-calls.jsonl`.
+
+**Reliability and guardrails:** LLM retries follow the server's `Retry-After`; tool HTTP calls retry transient failures; tool results are treated as untrusted data (size-limited, never able to add tools); every number in a tool-based answer is checked against the tool results, and an answer with invented numbers is sent back to the model once, with tools still available.
 
 ```text
 User request → LLM (+ tool schemas) → tool calls → validate → execute → results as role:"tool" → LLM → answer
@@ -33,21 +35,23 @@ Any OpenAI-compatible endpoint works (Groq, Gemini, OpenRouter, OpenAI, local Ol
 | File | Role |
 |---|---|
 | `src/config.mjs` | reads env vars / `.env`, applies defaults |
-| `src/model-client.mjs` | Chat Completions adapter: `complete(messages, tools) → {text, toolCalls}`, timeouts, retries with backoff on 429/5xx/network errors, clear errors without leaking the API key |
+| `src/model-client.mjs` | Chat Completions adapter: `complete(messages, tools) → {text, toolCalls}`, timeouts, retries with backoff on 429/5xx/network errors (waiting at least the server's `Retry-After`, failing fast above `LLM_MAX_RETRY_WAIT_MS`), clear errors without leaking the API key |
 | `src/prompts.mjs` | system prompt (tools, today's date, grounding rules), input validation |
-| `src/agent.mjs` | `runAgent()`: the tool-calling loop, limits (`maxRounds` 5, `maxToolCalls` 8), forced final answer with `tool_choice: none`, repeated-call cache |
+| `src/agent.mjs` | `runAgent()`: the tool-calling loop, limits (`maxRounds` 5, `maxToolCalls` 8, `maxDurationMs` 60 s), forced final answer with `tool_choice: none`, repeated-call cache, one grounding repair |
+| `src/guardrails.mjs` | `checkGrounding()` (numbers in the answer vs tool data), `sanitizeToolResult()` / `toolContent()` (size limits for untrusted tool output) |
 | `src/logger.mjs` | JSON-lines tool-call log; a write failure never breaks the agent |
 | `src/cli.mjs` | command-line entry point, `--trace` |
 | `src/validate.mjs` | `validateArgs(schema, args)`: checks model-proposed tool arguments against the same JSON schema the model sees |
 | `src/tools/weather.mjs` | `get_weather_forecast` — Open-Meteo geocoding + daily forecast |
 | `src/tools/currency.mjs` | `convert_currency` — open.er-api.com daily rates, conversion done in code |
 | `src/tools/country.mjs` | `get_country_info` — capital, currencies, languages, borders from the mledoze/countries dataset |
-| `src/tools/http.mjs` | shared `getJson()` with timeout; failures become `ToolError` with a `kind` (`not_found` / `unavailable` / `bad_response`) |
+| `src/tools/http.mjs` | shared `getJson()` with timeout and retries for transient failures; failures become `ToolError` with a `kind` (`not_found` / `unavailable` / `bad_response`) |
 | `src/tools/index.mjs` | tool registry and `runTool()`: unknown tool → reject, invalid args → reject, else execute; always returns `{ok, ...}` |
 | `src/try-tool.mjs` | `npm run tool` — run one tool by hand |
 | `tests/model-client.test.mjs` | adapter / config / prompt tests with mocked `fetch` |
 | `tests/tools.test.mjs` | validator, tools and `runTool()` tests with mocked `fetch` |
 | `tests/agent.test.mjs` | agent-loop tests with a scripted fake LLM: tool selection, no-tool requests, errors, limits, logging |
+| `tests/guardrails.test.mjs` | grounding check and repair, sanitising, prompt injection through tool results, time limit |
 
 ### AI assistance
 
