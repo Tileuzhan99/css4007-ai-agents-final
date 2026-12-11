@@ -70,7 +70,7 @@ export function createCountryTool({ url = COUNTRIES_URL } = {}) {
   let cache = null; // Promise<Array> shared by all calls
 
   async function loadCountries(deps) {
-    cache ??= getJson(url, { timeoutMs: 15000, ...deps }).then((data) => {
+    cache ??= getJson(url, { ...deps, timeoutMs: deps.timeoutMs ?? 15000 }).then((data) => {
       if (!Array.isArray(data) || !data.length) throw new ToolError('country dataset has an unexpected format', { kind: 'bad_response' });
       return data;
     });
@@ -96,9 +96,7 @@ export function createCountryTool({ url = COUNTRIES_URL } = {}) {
     },
 
     /** @param {{country: string}} args validated arguments */
-    async execute({ country }, { fetchImpl, timeoutMs } = {}) {
-      const deps = { fetchImpl };
-      if (timeoutMs) deps.timeoutMs = timeoutMs;
+    async execute({ country }, deps = {}) {
       const countries = await loadCountries(deps);
       const { country: found, candidates } = findCountry(countries, country);
       if (!found) {

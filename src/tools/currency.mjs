@@ -27,10 +27,10 @@ export const currencyTool = {
   },
 
   /** @param {{amount: number, from: string, to: string}} args validated arguments */
-  async execute({ amount, from, to }, { fetchImpl, timeoutMs } = {}) {
+  async execute({ amount, from, to }, deps = {}) {
     const src = from.toUpperCase();
     const dst = to.toUpperCase();
-    const body = await getJson(`${RATES_URL}/${src}`, { fetchImpl, timeoutMs });
+    const body = await getJson(`${RATES_URL}/${src}`, deps);
 
     if (body?.result === 'error') {
       if (body['error-type'] === 'unsupported-code') throw new ToolError(`unsupported currency: ${src}`, { kind: 'not_found' });

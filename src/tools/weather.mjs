@@ -35,11 +35,8 @@ export const weatherTool = {
   },
 
   /** @param {{city: string, days: number}} args validated arguments */
-  async execute({ city, days }, { fetchImpl, timeoutMs } = {}) {
-    const geo = await getJson(`${GEOCODE_URL}?${new URLSearchParams({ name: city, count: '1', language: 'en', format: 'json' })}`, {
-      fetchImpl,
-      timeoutMs,
-    });
+  async execute({ city, days }, deps = {}) {
+    const geo = await getJson(`${GEOCODE_URL}?${new URLSearchParams({ name: city, count: '1', language: 'en', format: 'json' })}`, deps);
     const place = geo?.results?.[0];
     if (!place) throw new ToolError(`city not found: "${city}"`, { kind: 'not_found' });
 
@@ -50,7 +47,7 @@ export const weatherTool = {
       timezone: 'auto',
       forecast_days: String(days),
     });
-    const fc = await getJson(`${FORECAST_URL}?${params}`, { fetchImpl, timeoutMs });
+    const fc = await getJson(`${FORECAST_URL}?${params}`, deps);
     const d = fc?.daily;
     if (!d || !Array.isArray(d.time)) throw new ToolError('forecast response has no daily data', { kind: 'bad_response' });
 

@@ -171,9 +171,9 @@ test('country: a failed download is not cached, the next call retries', async ()
   let calls = 0;
   const fetchImpl = async () => (++calls === 1 ? json({}, 503) : json(countriesFixture));
   const reg = createRegistry([createCountryTool({ url: COUNTRIES })]);
-  const first = await runTool(reg, 'get_country_info', { country: 'Georgia' }, { fetchImpl });
+  const first = await runTool(reg, 'get_country_info', { country: 'Georgia' }, { fetchImpl, retries: 0 });
   assert.deepEqual(first.error, { kind: 'unavailable', message: 'countries.test returned HTTP 503' });
-  const second = await runTool(reg, 'get_country_info', { country: 'Georgia' }, { fetchImpl });
+  const second = await runTool(reg, 'get_country_info', { country: 'Georgia' }, { fetchImpl, retries: 0 });
   assert.equal(second.ok, true);
   assert.equal(calls, 2);
 });
@@ -206,7 +206,7 @@ test('runTool: invalid arguments are rejected before the tool runs', async () =>
 test('runTool: network errors, timeouts, HTTP errors, bad JSON and crashes become structured errors', async () => {
   const reg = createRegistry([currencyTool]);
   const args = { amount: 1, from: 'USD', to: 'EUR' };
-  const errorFor = async (fetchImpl) => (await runTool(reg, 'convert_currency', args, { fetchImpl })).error;
+  const errorFor = async (fetchImpl) => (await runTool(reg, 'convert_currency', args, { fetchImpl, retries: 0 })).error; // single attempt: retries are tested separately
 
   assert.deepEqual(await errorFor(async () => { throw new TypeError('fetch failed'); }), { kind: 'unavailable', message: 'cannot reach open.er-api.com: fetch failed' });
   const timeout = Object.assign(new Error('aborted'), { name: 'TimeoutError' });
@@ -250,4 +250,47 @@ test('npm run tool: parses key=value pairs (numbers converted) and JSON objects'
   assert.deepEqual(parseCliArgs(['{"country":"Georgia"}']), { country: 'Georgia' });
   assert.deepEqual(parseCliArgs(['{country:Georgia}']), { __invalid_json: '{country:Georgia}' });
   assert.deepEqual(parseCliArgs([]), {});
+});
+
+// ---------------------------------------------------------------- Week 15: retries for tool HTTP calls
+
+test('tool HTTP: transient failures (network, 5xx, 429) are retried with backoff, then succeed', async () => {
+  const { getJson } = await import('../src/tools/http.mjs');
+  const waits = [];
+  const sleepImpl = async (ms) => waits.push(ms);
+  let n = 0;
+  const flaky = async () => {
+    n++;
+    if (n === 1) throw new TypeError('fetch failed');
+    if (n === 2) return json({}, 503);
+    if (n === 3) return json({}, 429);
+    return json({ ok: 1 });
+  };
+  assert.deepEqual(await getJson('https://api.test/x', { fetchImpl: flaky, retries: 3, retryDelayMs: 100, sleepImpl }), { ok: 1 });
+  assert.equal(n, 4);
+  assert.deepEqual(waits, [100, 200, 400], 'exponential backoff');
+});
+
+test('tool HTTP: 4xx, not-found and bad JSON are not retried; exhausted retries say how many attempts', async () => {
+  const { getJson } = await import('../src/tools/http.mjs');
+  const sleepImpl = async () => {};
+  for (const [res, kind] of [[json({}, 400), 'unavailable'], [json({}, 404), 'not_found'], [new Response('<html>', { status: 200 }), 'bad_response']]) {
+    let n = 0;
+    const fetchImpl = async () => { n++; return res.clone(); };
+    await assert.rejects(getJson('https://api.test/x', { fetchImpl, retries: 2, sleepImpl }), (e) => e.kind === kind);
+    assert.equal(n, 1, `${kind} must not be retried`);
+  }
+  let n = 0;
+  const down = async () => { n++; return json({}, 502); };
+  await assert.rejects(getJson('https://api.test/x', { fetchImpl: down, retries: 2, sleepImpl }), /api.test returned HTTP 502 \(after 3 attempts\)/);
+  assert.equal(n, 3);
+});
+
+test('tool HTTP: retry options pass from runTool through the tool to the HTTP layer', async () => {
+  let n = 0;
+  const fetchImpl = async () => (++n === 1 ? json({}, 500) : json({ result: 'success', rates: { EUR: 0.5 } }));
+  const r = await runTool(createRegistry([currencyTool]), 'convert_currency', { amount: 10, from: 'USD', to: 'EUR' }, { fetchImpl, retryDelayMs: 0 });
+  assert.equal(r.ok, true);
+  assert.equal(r.result.result, 5);
+  assert.equal(n, 2);
 });
