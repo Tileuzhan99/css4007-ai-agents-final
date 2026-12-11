@@ -294,3 +294,19 @@ test('tool HTTP: retry options pass from runTool through the tool to the HTTP la
   assert.equal(r.result.result, 5);
   assert.equal(n, 2);
 });
+
+test('country: everyday names missing from the dataset are resolved; ambiguous words list candidates', async () => {
+  const data = [
+    ...countriesFixture,
+    { name: { common: 'South Korea', official: 'Republic of Korea' }, cca2: 'KR', cca3: 'KOR', altSpellings: ['KR'] },
+    { name: { common: 'North Korea', official: "Democratic People's Republic of Korea" }, cca2: 'KP', cca3: 'PRK', altSpellings: ['KP'] },
+  ];
+  const withoutTurkey = data.map((c) => (c.cca3 === 'TUR' ? { ...c, altSpellings: ['TR', 'Republic of Turkey'] } : c)); // as in the real dataset
+  const fetchImpl = async () => json(withoutTurkey);
+  const reg = createRegistry([createCountryTool({ url: COUNTRIES })]);
+  const turkey = await runTool(reg, 'get_country_info', { country: 'Turkey' }, { fetchImpl });
+  assert.equal(turkey.result.name, 'Türkiye');
+  const korea = await runTool(reg, 'get_country_info', { country: 'Korea' }, { fetchImpl });
+  assert.equal(korea.error.kind, 'not_found');
+  assert.match(korea.error.message, /did you mean: South Korea, North Korea\?/);
+});

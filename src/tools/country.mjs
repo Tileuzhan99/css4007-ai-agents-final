@@ -27,10 +27,21 @@ function namesOf(c) {
   return new Set(names.filter(Boolean).map(normalize));
 }
 
-/** Finds one country by name. Exact name match first, then a unique prefix match on the common name. */
+// Everyday English names the dataset does not contain (found while testing with the real model:
+// the dataset uses "Türkiye", so the model's call get_country_info("Turkey") failed).
+export const ALIASES = { turkey: 'TUR', england: 'GBR', scotland: 'GBR', wales: 'GBR', persia: 'IRN', kirghizia: 'KGZ', burma: 'MMR' };
+
+/**
+ * Finds one country by name: alias table, then exact name match, then a unique prefix
+ * of the common name, then a unique whole-word match ("Korea" -> North/South Korea: ambiguous).
+ */
 export function findCountry(countries, query) {
   const q = normalize(query);
   if (!q) return { country: null, candidates: [] };
+  if (ALIASES[q]) {
+    const aliased = countries.find((c) => c.cca3 === ALIASES[q]);
+    if (aliased) return { country: aliased, candidates: [aliased] };
+  }
   const exact = countries.filter((c) => namesOf(c).has(q));
   if (exact.length) {
     // Prefer the English common/official name; otherwise the match must be unique
@@ -43,7 +54,9 @@ export function findCountry(countries, query) {
   }
   const prefix = countries.filter((c) => normalize(c.name.common).startsWith(q));
   if (prefix.length === 1) return { country: prefix[0], candidates: prefix };
-  return { country: null, candidates: prefix };
+  if (prefix.length > 1) return { country: null, candidates: prefix };
+  const word = countries.filter((c) => normalize(c.name.common).split(' ').includes(q));
+  return { country: word.length === 1 ? word[0] : null, candidates: word };
 }
 
 /** Converts a raw dataset record to the compact shape returned to the LLM. */
