@@ -9,6 +9,7 @@
     "start": "node src/cli.mjs",
     "tool": "node src/try-tool.mjs",
     "test": "node --test tests/*.test.mjs",
+    "eval": "node eval/run.mjs",
     "validate": "node scripts/validate.mjs",
     "proposal": "node scripts/validate-proposal.mjs",
     "report": "node scripts/validate-weekly-report.mjs",

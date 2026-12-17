@@ -52,7 +52,9 @@ export function parseCompletion(body) {
     }
     return { id: c.id || `call_${i}`, name, arguments: args };
   });
-  return { text, toolCalls };
+  // Token usage (used by the evaluation to report cost); only present if the API sends it.
+  const usage = body.usage && typeof body.usage.total_tokens === 'number' ? { totalTokens: body.usage.total_tokens } : undefined;
+  return usage ? { text, toolCalls, usage } : { text, toolCalls };
 }
 
 /**

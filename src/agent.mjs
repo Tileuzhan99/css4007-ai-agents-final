@@ -99,9 +99,15 @@ export async function runAgent(
   const cache = new Map(); // callKey -> runTool output
   let executed = 0;
   let rounds = 0;
+  let tokens = 0; // total tokens reported by the API (0 if it does not report usage)
+  const llm = async (...args) => {
+    const reply = await complete(...args);
+    tokens += reply.usage?.totalTokens ?? 0;
+    return reply;
+  };
 
   const sources = [question]; // everything the answer may legitimately take numbers from
-  const finish = (stopReason, answer, extra = {}) => ({ answer, stopReason, rounds, toolCalls, ...extra });
+  const finish = (stopReason, answer, extra = {}) => ({ answer, stopReason, rounds, toolCalls, ...extra, ...(tokens ? { tokens } : {}) });
 
   // Output validation state: one repair per question.
   let repaired = false;
@@ -124,7 +130,7 @@ export async function runAgent(
     messages.push({ role: 'system', content: LIMIT_NOTE });
     rounds++;
     try {
-      const reply = await complete(messages, tools, { toolChoice: 'none' });
+      const reply = await llm(messages, tools, { toolChoice: 'none' });
       const text = reply.text.trim();
       return grounded(stopReason, text && !reply.toolCalls.length ? text : FALLBACK_ANSWER);
     } catch (err) {
@@ -138,7 +144,7 @@ export async function runAgent(
     rounds++;
     let reply;
     try {
-      reply = await complete(messages, tools);
+      reply = await llm(messages, tools);
     } catch (err) {
       if (!(err instanceof LLMError)) throw err;
       return finish('llm_error', '', { error: err.message });
