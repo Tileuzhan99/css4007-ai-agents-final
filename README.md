@@ -2,9 +2,11 @@
 
 Sapar answers travel questions with an LLM that chooses and calls real tools: weather forecast, currency conversion and country facts. Full plan: [reports/proposal.md](reports/proposal.md).
 
-**Status (Week 15):** working tool-using agent. The LLM decides which tools to call (zero, one or several, chained across rounds); arguments are validated before execution; tool errors are returned to the model; execution is bounded (max rounds, max tool calls, total time); every tool call is logged to `logs/tool-calls.jsonl`.
+**Status (Week 16):** working tool-using agent. The LLM decides which tools to call (zero, one or several, chained across rounds); arguments are validated before execution; tool errors are returned to the model; execution is bounded (max rounds, max tool calls, total time); every tool call is logged to `logs/tool-calls.jsonl`.
 
 **Reliability and guardrails:** LLM retries follow the server's `Retry-After`; tool HTTP calls retry transient failures; tool results are treated as untrusted data (size-limited, never able to add tools); every number in a tool-based answer is checked against the tool results, and an answer with invented numbers is sent back to the model once, with tools still available.
+
+**Evaluation (Week 16):** a fixed set of 16 questions (`eval/cases.json`: no-tool, single tool, chained, three tools, tool errors, 7-day limit, prompt injection, completeness; English and Russian) runs against the real model and tools and is scored automatically (`eval/score.mjs`): right tools and arguments, expected tool errors, no invented numbers, required/forbidden phrases, every forecast day reported. Results with every answer are saved in [`eval/results/`](eval/results/).
 
 ```text
 User request → LLM (+ tool schemas) → tool calls → validate → execute → results as role:"tool" → LLM → answer
@@ -18,6 +20,7 @@ Requires Node.js 22+. No npm dependencies.
 ```bash
 cp .env.example .env      # then put your key in LLM_API_KEY (free key: https://console.groq.com/keys)
 npm test                  # unit tests (mocked, no key needed)
+npm run eval              # 16-question evaluation on the real model (needs the key, ~4 min)
 npm start -- "What should I pack for Astana in January?"          # no tools needed
 npm start -- --trace "How much is 200 USD in Georgian money and what's the weather in Tbilisi?"
                           # --trace prints every tool call to stderr
@@ -52,6 +55,9 @@ Any OpenAI-compatible endpoint works (Groq, Gemini, OpenRouter, OpenAI, local Ol
 | `tests/tools.test.mjs` | validator, tools and `runTool()` tests with mocked `fetch` |
 | `tests/agent.test.mjs` | agent-loop tests with a scripted fake LLM: tool selection, no-tool requests, errors, limits, logging |
 | `tests/guardrails.test.mjs` | grounding check and repair, sanitising, prompt injection through tool results, time limit |
+| `eval/cases.json` | the 16 evaluation questions and what each one expects |
+| `eval/score.mjs` | automatic scoring of one run (pure, unit-tested in `tests/eval-score.test.mjs`) |
+| `eval/run.mjs` | `npm run eval [-- --only id1,id2] [-- --delay ms]`: runs the cases on the real model, writes `eval/results/<time>.md/.json` |
 
 ### AI assistance
 
