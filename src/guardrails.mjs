@@ -98,7 +98,8 @@ const near = (x, known) => known.some((k) => Math.abs(x - k) <= tolerance(x));
  * @returns {{ok: boolean, ungrounded: string[]}}
  */
 export function checkGrounding(answer, sources) {
-  const known = sources.flatMap((s) => numbersInValue(s));
+  // 1 is always allowed: "1 EUR = 54.8 TRY" states a unit rate; the rate itself is still checked.
+  const known = [1, ...sources.flatMap((s) => numbersInValue(s))];
   const ungrounded = numbersInText(answer)
     .filter((n) => n.values.length && !n.values.some((v) => near(v, known)))
     .map((n) => n.token);

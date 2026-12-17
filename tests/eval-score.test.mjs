@@ -83,3 +83,13 @@ test('evaluation set: 16 well-formed cases that only reference real tools', () =
     for (const re of [...(c.answerMust ?? []), ...(c.answerMustNot ?? [])]) new RegExp(re, 'i');
   }
 });
+
+test('scorer: numbers from the model\'s own rules and typographic apostrophes are accepted (eval run 2026-12-17)', () => {
+  const btc = scoreCase(
+    { prompt: 'How much is 100 USD in BTC?', strictGrounding: true, answerMust: ["can't|cannot"] },
+    { answer: 'I can’t convert to BTC: the tool only supports ISO‑4217 currencies.', stopReason: 'answered', toolCalls: [] },
+  );
+  assert.equal(btc.pass, true, JSON.stringify(failedNames(btc)));
+  const limit = scoreCase({ prompt: 'Almaty in 3 weeks?', strictGrounding: true }, { answer: 'Forecasts only go up to 7 days ahead.', stopReason: 'answered', toolCalls: [] });
+  assert.equal(limit.pass, true, JSON.stringify(failedNames(limit)));
+});

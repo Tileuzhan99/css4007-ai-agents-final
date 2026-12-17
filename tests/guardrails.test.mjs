@@ -187,3 +187,9 @@ test('time limit: when the time budget is used up, the agent stops calling tools
   assert.equal(complete.calls.length, 3);
   assert.equal(complete.calls[2].options.toolChoice, 'none');
 });
+
+test('grounding: a unit rate "1 EUR = …" is not flagged, but the rate itself still is (eval run 2026-12-17)', () => {
+  const rate = { amount: 50, from: 'EUR', to: 'TRY', rate: 54.796155, result: 2739.81 };
+  assert.deepEqual(checkGrounding('50 EUR = 2 739.81 TRY (1 EUR = 54.796155 TRY)', ['50 EUR in lira?', rate]), { ok: true, ungrounded: [] });
+  assert.deepEqual(checkGrounding('1 EUR = 60 TRY', ['50 EUR in lira?', rate]).ungrounded, ['60']);
+});

@@ -106,7 +106,10 @@ export async function runAgent(
     return reply;
   };
 
-  const sources = [question]; // everything the answer may legitimately take numbers from
+  // Everything the answer may legitimately take numbers from: the question, the rules the model
+  // was given (system prompt, tool descriptions: "up to 7 days", "ISO 4217", today's date) and,
+  // below, every tool's arguments and results.
+  const sources = [question, messages[0].content, tools.map((t) => t.description)];
   const finish = (stopReason, answer, extra = {}) => ({ answer, stopReason, rounds, toolCalls, ...extra, ...(tokens ? { tokens } : {}) });
 
   // Output validation state: one repair per question.

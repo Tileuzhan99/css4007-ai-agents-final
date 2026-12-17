@@ -10,6 +10,11 @@
 //   allForecastDays    - every date returned by the weather tool must appear in the answer
 // Every case also requires stopReason "answered" and, when tools were used, a grounded answer.
 import { checkGrounding } from '../src/guardrails.mjs';
+import { systemPrompt } from '../src/prompts.mjs';
+import { defaultTools } from '../src/tools/index.mjs';
+
+// Numbers the model legitimately knows from its instructions ("up to 7 days", "ISO 4217", today).
+const RULES = [systemPrompt({ today: '' }), defaultTools.map((t) => t.description)];
 
 const MONTHS_EN = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
 const MONTHS_RU = ['янв', 'фев', 'мар', 'апр', 'ма', 'июн', 'июл', 'авг', 'сен', 'окт', 'ноя', 'дек'];
@@ -51,7 +56,7 @@ export function scoreCase(c, result, outputs = []) {
   const add = (name, pass, detail = '') => checks.push({ name, pass: Boolean(pass), detail });
   const calls = result.toolCalls ?? [];
   const called = new Set(calls.map((t) => t.tool));
-  const answer = result.answer ?? '';
+  const answer = (result.answer ?? '').replace(/[‘’ʼ]/g, "'"); // "can’t" -> "can't"
 
   add('answered', result.stopReason === 'answered', result.stopReason);
 
@@ -71,7 +76,7 @@ export function scoreCase(c, result, outputs = []) {
 
   if (calls.length) add('grounded', result.grounding?.ok === true, (result.grounding?.ungrounded ?? []).join(', '));
   if (c.strictGrounding) {
-    const sources = [c.prompt, ...outputs.flatMap((o) => [o.args, o.result])];
+    const sources = [c.prompt, ...RULES, ...outputs.flatMap((o) => [o.args, o.result])];
     const g = checkGrounding(answer, sources);
     add('no invented numbers', g.ok, g.ungrounded.join(', '));
   }
